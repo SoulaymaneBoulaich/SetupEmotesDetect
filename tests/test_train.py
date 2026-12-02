@@ -421,10 +421,11 @@ def test_train_one_run_best_epoch_selection(mock_auto_tok):
 def test_train_one_run_checkpoint_reload(mock_auto_tok):
     """Reloading the best checkpoint should reproduce dev probabilities."""
     mock_auto_tok.from_pretrained.return_value = FakeTokenizer()
+    device = torch.device("cpu")
 
     with patch.object(
         train_module, "DarijaBertClassifier", TinyClassifier
-    ):
+    ), patch.object(train_module, "resolve_device", return_value=device):
         result = train_one_run(
             cfg=Cfg,
             hparams=Cfg.hparams,
@@ -433,7 +434,7 @@ def test_train_one_run_checkpoint_reload(mock_auto_tok):
         )
 
     # Reload and re-evaluate: probabilities should match dev_probs.
-    model = TinyClassifier(hidden_size=768, num_labels=6)
+    model = TinyClassifier(hidden_size=768, num_labels=6).to(device)
     from src.models.darija_bert.data import EmotionDataset, load_sources
 
     # Rebuild dev loader from the same BRIGHTER dev.csv that train_one_run used,
@@ -448,11 +449,11 @@ def test_train_one_run_checkpoint_reload(mock_auto_tok):
     loader = _make_loader(dev_ds, batch_size=4)
 
     ckpt_path = os.path.join(Cfg.output_root, "raw", "seed_42", "best_model.pt")
-    state_dict = torch.load(ckpt_path, map_location=torch.device("cpu"))
+    state_dict = torch.load(ckpt_path, map_location=device)
     model.load_state_dict(state_dict)
     model.eval()
 
-    probs = predict(model, loader, device=torch.device("cpu"))
+    probs = predict(model, loader, device=device)
     assert probs.shape == result["dev_probs"].shape
     assert np.allclose(probs, result["dev_probs"], atol=1e-5)
 
