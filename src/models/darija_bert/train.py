@@ -39,6 +39,7 @@ from src.models.darija_bert.data import EmotionDataset, load_sources
 from src.models.darija_bert.model import DarijaBertClassifier
 
 TARGET_LABELS = ["anger", "fear", "joy", "sadness"]
+LABEL_ORDER = ["anger", "disgust", "fear", "joy", "sadness", "surprise"]
 
 
 def set_seed(seed: int) -> None:
@@ -161,10 +162,20 @@ def compute_macro_f1(
     """
     if target_labels is not None:
         label_names = TARGET_LABELS if target_labels == "default" else target_labels
-        # Map label names to column indices using the canonical order.
-        col_indices = [TARGET_LABELS.index(l) for l in label_names]
-        y_true = y_true[:, col_indices]
-        y_pred = y_pred[:, col_indices]
+        if y_true.ndim != 2 or y_pred.ndim != 2 or y_true.shape != y_pred.shape:
+            raise ValueError("y_true and y_pred must be matching 2D arrays.")
+        if y_true.shape[1] == len(label_names):
+            # A target-only matrix is already in the caller's label order.
+            pass
+        elif y_true.shape[1] == len(LABEL_ORDER):
+            col_indices = [LABEL_ORDER.index(label) for label in label_names]
+            y_true = y_true[:, col_indices]
+            y_pred = y_pred[:, col_indices]
+        else:
+            raise ValueError(
+                "The number of prediction columns must match target_labels "
+                f"({len(label_names)}) or the full label order ({len(LABEL_ORDER)})."
+            )
 
     return float(f1_score(y_true, y_pred, average="macro", zero_division=0))
 
@@ -325,6 +336,7 @@ def train_one_run(
     hparams: Optional[Dict[str, Any]] = None,
     seed: int = 42,
     save: bool = True,
+    evaluate_test: bool = True,
 ) -> Dict[str, Any]:
     """Run one complete training experiment.
 
@@ -342,6 +354,9 @@ def train_one_run(
     save : bool
         If True, persist checkpoint, training log, and config to disk.
         If False, use a temporary directory and clean up afterward.
+    evaluate_test : bool
+        If False, defer loading and evaluating the test split. The best
+        checkpoint is still reloaded and development predictions are returned.
 
     Returns
     -------
@@ -417,7 +432,7 @@ def train_one_run(
 
     train_ds = load_sources(_DataCfg, "train")
     dev_ds = load_sources(_DataCfg, "dev")
-    test_ds = load_sources(_DataCfg, "test")
+    test_ds = load_sources(_DataCfg, "test") if evaluate_test else None
 
     train_loader = DataLoader(
         train_ds,
@@ -431,11 +446,15 @@ def train_one_run(
         shuffle=False,
         collate_fn=_make_collate(tokenizer, max_length),
     )
-    test_loader = DataLoader(
-        test_ds,
-        batch_size=batch_size,
-        shuffle=False,
-        collate_fn=_make_collate(tokenizer, max_length),
+    test_loader = (
+        DataLoader(
+            test_ds,
+            batch_size=batch_size,
+            shuffle=False,
+            collate_fn=_make_collate(tokenizer, max_length),
+        )
+        if test_ds is not None
+        else None
     )
 
     # --- Model -------------------------------------------------------------
@@ -539,9 +558,13 @@ def train_one_run(
     dev_f1_final, dev_probs, dev_labels = evaluate(
         model, dev_loader, device, target_labels=target_labels, threshold=0.5
     )
-    test_f1, test_probs, test_labels = evaluate(
-        model, test_loader, device, target_labels=target_labels, threshold=0.5
-    )
+    test_f1 = None
+    test_probs = None
+    test_labels = None
+    if test_loader is not None:
+        test_f1, test_probs, test_labels = evaluate(
+            model, test_loader, device, target_labels=target_labels, threshold=0.5
+        )
 
     # --- Save artifacts ----------------------------------------------------
     if save:
@@ -595,6 +618,44 @@ def train_one_run(
         "log": log,
         "best_epoch": best_epoch,
     }
+
+
+def predict_checkpoint_split(
+    cfg: Union[Dict[str, Any], object],
+    hparams: Dict[str, Any],
+    checkpoint_path: str,
+    split: str,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Reload a saved run and return probabilities and labels for one split."""
+    if split not in ("dev", "test"):
+        raise ValueError(f"Unsupported prediction split: {split}")
+
+    model_name = _cfg_get(cfg, "model_name", "SI2M-Lab/DarijaBERT")
+    labels = _cfg_get(cfg, "labels", TARGET_LABELS + ["disgust", "surprise"])
+    data_cfg = {
+        "train_sources": _cfg_get(cfg, "train_sources", ["brighter"]),
+        "data_dir": _cfg_get(cfg, "data_dir", "data/raw/ary"),
+        "labels": labels,
+        "text_column": _cfg_get(cfg, "text_column", "text"),
+    }
+    dataset = load_sources(data_cfg, split)
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    loader = DataLoader(
+        dataset,
+        batch_size=int(hparams["batch_size"]),
+        shuffle=False,
+        collate_fn=_make_collate(tokenizer, int(hparams["max_length"])),
+    )
+
+    model = DarijaBertClassifier(
+        model_name=model_name,
+        dropout=float(hparams.get("dropout", 0.1)),
+        num_labels=len(labels),
+    )
+    device = resolve_device()
+    model.to(device)
+    _load_checkpoint(model, checkpoint_path, device)
+    return predict(model, loader, device), dataset.labels
 
 
 def _make_collate(tokenizer, max_length: int):

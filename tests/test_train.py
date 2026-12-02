@@ -286,6 +286,32 @@ def test_compute_macro_f1_perfect():
     assert f1 == 1.0
 
 
+def test_compute_macro_f1_maps_targets_in_six_label_order():
+    y_true = np.zeros((4, 6), dtype=np.float32)
+    target_columns = [0, 2, 3, 4]
+    y_true[np.arange(4), target_columns] = 1.0
+    y_pred = y_true.copy()
+    y_pred[:, 1] = 1.0
+    y_pred[:, 5] = 1.0
+
+    f1 = compute_macro_f1(y_true, y_pred, target_labels=TARGET_LABELS)
+
+    assert f1 == 1.0
+
+
+def test_compute_macro_f1_maps_targets_in_six_label_order():
+    y_true = np.zeros((4, 6), dtype=np.float32)
+    target_columns = [0, 2, 3, 4]
+    y_true[np.arange(4), target_columns] = 1.0
+    y_pred = y_true.copy()
+    y_pred[:, 1] = 1.0
+    y_pred[:, 5] = 1.0
+
+    f1 = compute_macro_f1(y_true, y_pred, target_labels=TARGET_LABELS)
+
+    assert f1 == 1.0
+
+
 def test_compute_macro_f1_worst():
     y_true = np.array(
         [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
@@ -458,6 +484,35 @@ def test_train_one_run_checkpoint_reload(mock_auto_tok):
     assert np.allclose(probs, result["dev_probs"], atol=1e-5)
 
     shutil.rmtree(Cfg.output_root, ignore_errors=True)
+
+
+@patch("src.models.darija_bert.train.AutoTokenizer")
+def test_train_one_run_can_defer_test_split(mock_auto_tok):
+    mock_auto_tok.from_pretrained.return_value = FakeTokenizer()
+    loaded_splits = []
+
+    def fake_load_sources(cfg, split):
+        loaded_splits.append(split)
+        return _make_synthetic_dataset(4, num_labels=6)
+
+    with patch.object(
+        train_module, "DarijaBertClassifier", TinyClassifier
+    ), patch.object(
+        train_module, "resolve_device", return_value=torch.device("cpu")
+    ), patch.object(
+        train_module, "load_sources", side_effect=fake_load_sources
+    ):
+        result = train_one_run(
+            cfg=Cfg,
+            hparams={**Cfg.hparams, "epochs": 1},
+            seed=42,
+            save=False,
+            evaluate_test=False,
+        )
+
+    assert loaded_splits == ["train", "dev"]
+    assert result["test_probs"] is None
+    assert result["test_labels"] is None
 
 
 def test_cpu_training_no_amp():
