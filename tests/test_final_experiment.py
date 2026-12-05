@@ -305,6 +305,61 @@ def test_runner_orders_dev_thresholds_before_test_and_writes_artifacts(
     assert (output_dir / "experiment_manifest.json").is_file()
 
 
+def test_runner_accepts_an_existing_empty_output_directory(tmp_path, monkeypatch):
+    data_dir = tmp_path / "brighter"
+    _write_split(data_dir / "dev.csv", "dev")
+    _write_split(data_dir / "test.csv", "test")
+    best_hparams = tmp_path / "search" / "best_hparams.yaml"
+    _write_best_hparams(best_hparams)
+    output_dir = tmp_path / "final_experiment"
+    output_dir.mkdir()
+    _install_runner_mocks(monkeypatch, data_dir)
+
+    result = run_final_experiment(
+        _make_config(data_dir),
+        best_hparams_path=str(best_hparams),
+        output_dir=str(output_dir),
+    )
+
+    assert result["status"] == "complete"
+    assert (output_dir / "experiment_manifest.json").is_file()
+
+
+def test_runner_rejects_non_empty_output_directory_without_changes(
+    tmp_path, monkeypatch
+):
+    data_dir = tmp_path / "brighter"
+    _write_split(data_dir / "dev.csv", "dev")
+    _write_split(data_dir / "test.csv", "test")
+    best_hparams = tmp_path / "search" / "best_hparams.yaml"
+    _write_best_hparams(best_hparams)
+    output_dir = tmp_path / "final_experiment"
+    output_dir.mkdir()
+    existing_file = output_dir / "preserve.txt"
+    existing_file.write_bytes(b"do not overwrite")
+    before = {
+        path.relative_to(output_dir): path.read_bytes()
+        for path in output_dir.rglob("*")
+        if path.is_file()
+    }
+    _install_runner_mocks(monkeypatch, data_dir)
+
+    with pytest.raises(FinalExperimentError, match="fresh, empty output directory"):
+        run_final_experiment(
+            _make_config(data_dir),
+            best_hparams_path=str(best_hparams),
+            output_dir=str(output_dir),
+        )
+
+    after = {
+        path.relative_to(output_dir): path.read_bytes()
+        for path in output_dir.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert list(output_dir.iterdir()) == [existing_file]
+
+
 def test_search_artifacts_are_read_only(tmp_path, monkeypatch):
     data_dir = tmp_path / "brighter"
     _write_split(data_dir / "dev.csv", "dev")

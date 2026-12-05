@@ -355,6 +355,14 @@ def run_final_experiment(
     output_dir: str = DEFAULT_OUTPUT_DIR,
 ) -> Dict[str, Any]:
     """Run the three final seeds, keeping development and test stages isolated."""
+    if os.path.exists(output_dir) and (
+        not os.path.isdir(output_dir) or os.listdir(output_dir)
+    ):
+        raise FinalExperimentError(
+            f"Output directory '{output_dir}' already exists and is not empty. "
+            "Please provide a fresh, empty output directory."
+        )
+
     _validate_config(cfg)
     selected_hparams = load_best_hparams(best_hparams_path)
     run_cfg = _build_run_config(cfg, selected_hparams, output_dir)

@@ -491,6 +491,8 @@ def train_one_run(
     best_dev_f1 = -1.0
     best_epoch = 0
     log: List[Dict[str, Any]] = []
+    use_amp_here = use_amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp_here)
 
     for epoch in range(1, epochs + 1):
         model.train()
@@ -505,7 +507,6 @@ def train_one_run(
 
             optimizer.zero_grad()
 
-            use_amp_here = use_amp and device.type == "cuda"
             with torch.autocast(
                 device_type="cuda", enabled=use_amp_here
             ):
@@ -517,7 +518,6 @@ def train_one_run(
                 )
 
             if use_amp_here:
-                scaler = torch.cuda.amp.GradScaler()
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)
                 scaler.update()

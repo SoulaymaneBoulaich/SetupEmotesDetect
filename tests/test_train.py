@@ -10,6 +10,7 @@ import os
 import random
 import shutil
 import tempfile
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -513,6 +514,97 @@ def test_train_one_run_can_defer_test_split(mock_auto_tok):
     assert loaded_splits == ["train", "dev"]
     assert result["test_probs"] is None
     assert result["test_labels"] is None
+
+
+def test_train_one_run_reuses_grad_scaler_across_batches_and_epochs(
+    monkeypatch,
+):
+    """AMP creates one scaler per run and reuses it for every batch."""
+    fake_tokenizer = FakeTokenizer()
+    scaler = MagicMock()
+    scaler.scale.side_effect = lambda loss: loss
+    scaler.step.side_effect = lambda optimizer: optimizer.step()
+
+    def fake_load_sources(cfg, split):
+        examples = {"train": 4, "dev": 4, "test": 4}[split]
+        return _make_synthetic_dataset(examples, num_labels=6)
+
+    monkeypatch.setattr(train_module, "AutoTokenizer", MagicMock())
+    train_module.AutoTokenizer.from_pretrained.return_value = fake_tokenizer
+    monkeypatch.setattr(train_module, "DarijaBertClassifier", TinyClassifier)
+    monkeypatch.setattr(
+        train_module, "resolve_device", lambda: torch.device("cuda")
+    )
+    monkeypatch.setattr(train_module, "load_sources", fake_load_sources)
+    monkeypatch.setattr(train_module, "_load_checkpoint", lambda *args: None)
+    monkeypatch.setattr(
+        torch.Tensor, "to", lambda self, *args, **kwargs: self
+    )
+    monkeypatch.setattr(
+        torch, "autocast", lambda *args, **kwargs: nullcontext()
+    )
+
+    with patch.object(
+        torch.amp, "GradScaler", return_value=scaler
+    ) as scaler_factory:
+        train_one_run(
+            cfg=Cfg,
+            hparams={
+                **Cfg.hparams,
+                "batch_size": 2,
+                "epochs": 2,
+                "use_amp": True,
+            },
+            seed=42,
+            save=False,
+            evaluate_test=False,
+        )
+
+    scaler_factory.assert_called_once_with("cuda", enabled=True)
+    assert scaler.scale.call_count == 4
+    assert scaler.step.call_count == 4
+    assert scaler.update.call_count == 4
+
+
+def test_train_one_run_keeps_fp32_fallback_when_amp_is_unavailable(
+    monkeypatch,
+):
+    """CPU training uses ordinary backward/step without invoking the scaler."""
+    scaler = MagicMock()
+
+    def fake_load_sources(cfg, split):
+        examples = {"train": 4, "dev": 4}[split]
+        return _make_synthetic_dataset(examples, num_labels=6)
+
+    monkeypatch.setattr(train_module, "AutoTokenizer", MagicMock())
+    train_module.AutoTokenizer.from_pretrained.return_value = FakeTokenizer()
+    monkeypatch.setattr(train_module, "DarijaBertClassifier", TinyClassifier)
+    monkeypatch.setattr(
+        train_module, "resolve_device", lambda: torch.device("cpu")
+    )
+    monkeypatch.setattr(train_module, "load_sources", fake_load_sources)
+    monkeypatch.setattr(train_module, "_load_checkpoint", lambda *args: None)
+
+    with patch.object(
+        torch.amp, "GradScaler", return_value=scaler
+    ) as scaler_factory:
+        train_one_run(
+            cfg=Cfg,
+            hparams={
+                **Cfg.hparams,
+                "batch_size": 2,
+                "epochs": 1,
+                "use_amp": True,
+            },
+            seed=42,
+            save=False,
+            evaluate_test=False,
+        )
+
+    scaler_factory.assert_called_once_with("cuda", enabled=False)
+    scaler.scale.assert_not_called()
+    scaler.step.assert_not_called()
+    scaler.update.assert_not_called()
 
 
 def test_cpu_training_no_amp():
