@@ -25,6 +25,11 @@ DISPLAY_NAMES = {
 }
 
 
+def label_order_matches(metadata: Mapping[str, Any]) -> bool:
+    """Accept the JSON list representation of the canonical tuple label order."""
+    return tuple(metadata.get("label_order", [])) == LABEL_ORDER
+
+
 def build_prediction_rows(
     results: Sequence[Mapping[str, Any]],
 ) -> List[List[Any]]:
@@ -124,7 +129,7 @@ class DarijaBertInference:
 
         with open(metadata_path, "r", encoding="utf-8") as file:
             metadata = json.load(file)
-        if metadata.get("label_order") != LABEL_ORDER:
+        if not label_order_matches(metadata):
             raise ValueError(
                 f"Seed {seed} label order does not match {LABEL_ORDER}."
             )

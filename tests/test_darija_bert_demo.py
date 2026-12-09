@@ -1,6 +1,13 @@
 import numpy as np
 
-from ui.app import LABEL_ORDER, build_prediction_rows
+from ui.app import LABEL_ORDER, build_prediction_rows, label_order_matches
+
+
+def test_metadata_label_order_accepts_list_and_tuple_without_reordering():
+    assert label_order_matches({"label_order": list(LABEL_ORDER)})
+    assert label_order_matches({"label_order": LABEL_ORDER})
+    assert not label_order_matches({"label_order": list(reversed(LABEL_ORDER))})
+    assert not label_order_matches({})
 
 
 def test_demo_rows_preserve_label_order_and_apply_per_label_thresholds():
